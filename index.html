@@ -843,14 +843,21 @@ let otoMesgul = false;
 async function otomatikAdim() {
   const H = yon.ham, o = otoBilgi(H && H.ayar);
   if (!o || o.durum !== "calisiyor" || o.durak || otoMesgul || !yon.veri) return;
+  const f0 = finalZamani();
+  if (f0 && simdi() > f0.toMillis()) return; // gece bitmiş ya da eski akış: hiçbir şey yapma
   otoMesgul = true;
   try {
     const t = simdi(), hiz = o.hiz || 1;
     const sirali = [...yon.veri.gorevler].sort((a, b) => planDk(a) - planDk(b));
+    const geciken = sirali.filter((g) => { const y = H.yay[g.kod]; return !(y && y.basladi !== false) && t >= planZamani(o, g) + 20 * 60000 / hiz; });
+    if (geciken.length >= 2 && !o.yakala) {
+      await updateDoc(doc(db, "genel", "ayarlar"), {"otomatik.durum": "kapali"});
+      alert(geciken.length + " görevin saati 20 dakikadan fazla geçmiş (" + geciken.map((g) => g.kod).join(", ") + "). Hepsi birden açılmasın diye otomatik akış durduruldu.\n\nKontrol edin: doğruysa 'Otomatiği aç' (geciken görevler hemen başlar), değilse 'Akışı sıfırla'.");
+      return;
+    }
     for (const g of sirali) {
       const p = planZamani(o, g), y = H.yay[g.kod];
-      const banka = (yon.veri.anahtar[g.kod] || {}).soru_bankasi;
-      if (g.tur === "kagit" && banka && !(y && y.basladi !== false) && t >= p - KURA_ONCE_DK * 60000 / hiz
+      if (g.tur === "kagit" && !(y && y.basladi !== false) && t >= p - KURA_ONCE_DK * 60000 / hiz
           && !(o.kura || {})[g.kod] && !yon.veri.takimlar.some((x) => x.kura && x.kura[g.kod])) {
         await updateDoc(doc(db, "genel", "ayarlar"), {["otomatik.kura." + g.kod]: true});
         await kuraUygula(g);
@@ -863,10 +870,10 @@ async function otomatikAdim() {
   } catch (e) { console.warn("otomatik", e); toast("Otomatik akış: " + hataMetni(e), true); }
   finally { otoMesgul = false; }
 }
-async function geceyiBaslat(baslangicMs, hiz) {
+async function geceyiBaslat(baslangicMs, hiz, yakala) {
   await updateDoc(doc(db, "genel", "ayarlar"), {
     final_teslim: Timestamp.fromMillis(baslangicMs + 12 * 3600000 / hiz),
-    otomatik: {baslangic: Timestamp.fromMillis(baslangicMs), hiz, kayma_ms: 0, durak: null, durum: "calisiyor", kura: {}}});
+    otomatik: {baslangic: Timestamp.fromMillis(baslangicMs), hiz, kayma_ms: 0, durak: null, durum: "calisiyor", kura: {}, yakala: !!yakala}});
   setTimeout(otomatikAdim, 1500);
 }
 async function akisDuraklat() {
@@ -905,7 +912,7 @@ function otomatikPanel(v) {
       const gecmis = v.gorevler.filter((g) => ms + planDk(g) * 60000 / k <= t).length;
       if (!confirm("Otomatik akış başlasın mı?\n\nGörevler plan saatlerinde kendiliğinden duyurulur (" + DUYURU_ONCE_DK + " dk önce, \"Gizli Görev\" adıyla) ve başlar. " +
         "Final teslim: " + new Date(ms + 12 * 3600000 / k).toLocaleString("tr-TR") + (gecmis ? "\n\nDİKKAT: " + gecmis + " görevin saati geçmiş, hemen başlayacak." : ""))) return;
-      islem(() => geceyiBaslat(ms, k), "Otomatik akış başladı");
+      islem(() => geceyiBaslat(ms, k, gecmis > 1), "Otomatik akış başladı");
     };
     return h("div", {class: "panel", style: "margin-bottom:14px;border-color:var(--ice)"},
       h("b", {}, "Otomatik akış"),
@@ -915,6 +922,12 @@ function otomatikPanel(v) {
   const sirali = [...v.gorevler].sort((a, b) => planDk(a) - planDk(b));
   const siradaki = sirali.find((g) => !g.basladi);
   const final = finalZamani();
+  const sifirlaBtn = h("button", {class: "kucuk tehlike", onclick: () => confirm("Otomatik akış ve final teslim saati sıfırlansın mı? Yayınlanmış görevler, teslimler ve puanlar silinmez; tamamen temizlemek için Kurulum > Prova verisini sıfırla.") &&
+    islem(() => updateDoc(doc(db, "genel", "ayarlar"), {otomatik: null, final_teslim: null}), "Akış sıfırlandı")}, "Akışı sıfırla");
+  if (final && final.toMillis() < t && siradaki)
+    return h("div", {class: "panel", style: "margin-bottom:14px;border-color:var(--bad)"},
+      h("div", {class: "satir-ara"}, h("b", {}, "Otomatik akış"), h("span", {class: "rozet kotu"}, "Eski akış · final teslim " + new Date(final.toMillis()).toLocaleString("tr-TR") + " geçti"), h("div", {class: "bosluk"}), sifirlaBtn),
+      h("div", {class: "mute kucuk-yazi", style: "margin-top:6px"}, "Bu, önceki bir deneme ya da provadan kalmış. Görevler kendiliğinden başlatılmıyor. Yeni gece için önce sıfırlayın."));
   let durum;
   if (o.durum !== "calisiyor") durum = h("span", {class: "rozet kotu"}, "Otomatik kapalı (elle yönetim)");
   else if (o.durak) durum = h("span", {class: "rozet uyari"}, "⏸ Duraklatıldı · " + kisaSaat(iso(o.durak)) + "'den beri");
@@ -929,7 +942,8 @@ function otomatikPanel(v) {
         : h("button", {class: "ana", onclick: () => confirm("Akış duraklatılsın mı? Açık sürpriz görevlerin geri sayımı durur, sıradaki görevler de duraklama süresi kadar kayar.") && islem(akisDuraklat, "Akış duraklatıldı")}, "⏸ Duraklat")) : null,
       o.durum === "calisiyor" && !o.durak
         ? h("button", {class: "kucuk", onclick: () => confirm("Otomatik akış kapatılsın mı? Bundan sonra görevleri elle başlatmanız gerekir.") && islem(() => updateDoc(doc(db, "genel", "ayarlar"), {"otomatik.durum": "kapali"}), "Otomatik kapatıldı")}, "Otomatiği kapat")
-        : o.durum !== "calisiyor" ? h("button", {class: "kucuk", onclick: () => islem(() => updateDoc(doc(db, "genel", "ayarlar"), {"otomatik.durum": "calisiyor"}), "Otomatik açıldı")}, "Otomatiği aç") : null),
+        : o.durum !== "calisiyor" ? h("button", {class: "kucuk", onclick: () => islem(() => updateDoc(doc(db, "genel", "ayarlar"), {"otomatik.durum": "calisiyor", "otomatik.yakala": true}), "Otomatik açıldı")}, "Otomatiği aç") : null,
+      sifirlaBtn),
     h("div", {class: "kucuk-yazi", style: "margin-top:8px"},
       siradaki && !o.durak ? h("span", {}, "Sıradaki: ", h("b", {}, siradaki.baslik), " · başlama " + kisaSaat(new Date(planZamani(o, siradaki)).toISOString()) + " (kalan ",
         h("span", {class: "geri", "data-bitis": new Date(planZamani(o, siradaki)).toISOString()}), ")") : null,
