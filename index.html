@@ -1102,7 +1102,7 @@ function puanlaCiz(kok) {
 
 async function skorlariYayinla() {
   const v = yon.veri;
-  const liste = v.takimlar.map((t) => ({ad: t.ad, toplam: yuvarla(v.puanlar.filter((p) => p.takim_id === t.id).reduce((a, p) => a + +p.puan + +(p.bonus || 0), 0))}))
+  const liste = Object.values(yon.ham.takimlar).map((t) => ({ad: t.ad, toplam: yuvarla(v.puanlar.filter((p) => p.takim_id === t.id).reduce((a, p) => a + +p.puan + +(p.bonus || 0), 0))}))
     .sort((a, b) => b.toplam - a.toplam);
   await setDoc(doc(db, "genel", "skorlar"), {liste, zaman: serverTimestamp()});
 }
@@ -1219,6 +1219,7 @@ async function takimEkle(ad) {
   await setDoc(doc(db, "pinler", uid), {pin});
   yon.ham.takimlar[uid] = {id: uid, ad, email};
   await takimListesiYaz();
+  await skorlariYayinla();
 }
 async function takimSil(t) {
   const a2 = ikincilAuth();
@@ -1232,6 +1233,7 @@ async function takimSil(t) {
   await b.commit();
   delete yon.ham.takimlar[t.id];
   await takimListesiYaz();
+  await skorlariYayinla();
 }
 function takimlarCiz(kok) {
   const v = yon.veri;
